@@ -1,0 +1,31 @@
+# Langfuse tracing inside DSH via @loongsuite/dsh-plugin (TRACING_MODE=plugin).
+# main.py adds this patch whenever the plugin is installed in DSH_HOME, in every mode, so the plugin is
+# explicitly disabled in adapter/off mode instead of defaulting to http://localhost:4318.
+# Values come from env vars that main.py passes ONLY to the dsh child process (built from the Secrets
+# Manager secret); Cordis evaluates the `!!js` expressions at load time, so no key is ever written to a
+# file and `dsh --dump-config` prints the expressions, not the values. Generic OTEL_EXPORTER_OTLP_* vars
+# are deliberately not used (explicit plugin settings win over them anyway).
+# A patch replaces the row's whole config, so every setting is stated here.
+- id: loongsuite-observability
+  config:
+    enabled: !!js "Boolean(process.env.DSH_LANGFUSE_OTLP_TRACES_ENDPOINT)"
+    traceEndpoint: !!js "process.env.DSH_LANGFUSE_OTLP_TRACES_ENDPOINT || ''"
+    headers: !!js "process.env.DSH_LANGFUSE_OTLP_AUTHORIZATION ? { Authorization: process.env.DSH_LANGFUSE_OTLP_AUTHORIZATION } : {}"
+    serviceName: dsh-marketing
+    # Prompts, system prompt, tool definitions, tool args/results -> Langfuse. Fail closed unless 'true'.
+    captureContent: !!js "process.env.DSH_TRACE_CAPTURE_CONTENT === 'true'"
+    # Langfuse's OTLP endpoint ingests traces only, so metrics never go there. With CW_OBSERVABILITY=on the plugin's
+    # GenAI metrics (token usage, operation duration) go to the loopback relay -> CloudWatch OTLP metrics
+    # (cw_observability.py); otherwise unset => exportMetrics false, exactly as before.
+    exportMetrics: !!js "Boolean(process.env.DSH_CW_OTLP_METRICS_ENDPOINT)"
+    metricEndpoint: !!js "process.env.DSH_CW_OTLP_METRICS_ENDPOINT || ''"
+    metricExportIntervalMs: 10000
+    traceExportIntervalMs: 1000
+
+# First-party glue (plugin-profile/langfuse-attrs): copies gen_ai.session.id -> langfuse.session.id and
+# adds langfuse.trace.tags on the plugin's spans (Langfuse reads these from span attributes only); also sets the
+# AgentCore/CloudWatch `session.id`, so the Langfuse and CloudWatch copies of every span carry the same session keys.
+- id: langfuse-attrs
+  disabled: !!js "!process.env.DSH_LANGFUSE_OTLP_TRACES_ENDPOINT"
+  config:
+    tags: !!js "JSON.parse(process.env.DSH_LANGFUSE_TRACE_TAGS || '[]')"

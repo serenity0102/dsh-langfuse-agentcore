@@ -1,0 +1,14 @@
+{
+  "name": "dsh-langfuse-attrs",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Copies DSH session ids / tags onto Langfuse trace attributes of @loongsuite/dsh-plugin spans",
+  "type": "module",
+  "main": "./index.js",
+  "exports": { ".": "./index.js", "./package.json": "./package.json" },
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@opentelemetry/sdk-trace-base": "2.10.0"
+  },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

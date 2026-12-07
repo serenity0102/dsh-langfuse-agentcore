@@ -1,0 +1,4 @@
+# First-party glue for @loongsuite/dsh-plugin; configured by ../../langfuse-plugin.patch.yml.
+- insert:
+    - id: langfuse-attrs
+      name: 'dsh-langfuse-attrs'

@@ -1,0 +1,9 @@
+# AgentCore Observability copy of the @loongsuite/dsh-plugin spans (CW_OBSERVABILITY=on, TRACING_MODE=plugin).
+# main.py adds this patch whenever the plugins are installed; without the relay endpoint (CW off, or another
+# tracing mode) the row is disabled. Values come from env vars that main.py passes ONLY to the dsh child
+# (loopback relay URL with a random per-process token in the path); no AWS credentials or Langfuse keys here.
+# The Langfuse export in langfuse-plugin.patch.yml is independent (its traceEndpoint/headers are unchanged).
+- id: cw-export
+  disabled: !!js "!process.env.DSH_CW_OTLP_TRACES_ENDPOINT"
+  config:
+    endpoint: !!js "process.env.DSH_CW_OTLP_TRACES_ENDPOINT || ''"

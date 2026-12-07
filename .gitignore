@@ -1,0 +1,51 @@
+# ---- Not in the repo (regenerate / local only) ----
+# AgentCore CLI project (local history only; deploy now uses agent/ecr-stack.yaml + agent/agent-stack.yaml)
+agent/agentcore/
+agent/AGENTS.md
+# Run outputs, evidence, write-ups, customer media, personal notes
+agent/evidence/
+agent/history/
+history/
+media/
+worklog.md
+**/worklog.md
+infra/DEPLOY-NOTES.md
+# demo script and the images it links: local only (not in GitLab)
+demo/DEMO-SCRIPT.html
+demo/assets/
+demo/screenshots/
+demo/out*/
+demo/capture-langfuse.py
+# Local DSH Web UI helper (credentials, sessions)
+local-web/
+
+# ---- Secrets & tool state ----
+.env*
+.omni/
+.claude/
+.github/
+.cursor/
+.kiro/
+.agents/
+.playwright-mcp/
+
+# ---- Build caches ----
+.venv/
+node_modules/
+__pycache__/
+.ruff_cache/
+.DS_Store
+
+# Open-source release prep notes (local only)
+opensource/
+
+# Local-only real values (see scripts/mask-ids.py): <file>.local + the id map
+*.local
+*.local.*
+ids.local.json
+
+# local-only ID masking tool (kept on disk, not in GitLab)
+scripts/mask-ids.py
+
+# agent deploy / test logs (local)
+agent/out/

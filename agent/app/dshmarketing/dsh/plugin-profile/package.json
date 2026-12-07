@@ -1,0 +1,41 @@
+{
+  "name": "dsh-profile-sdk",
+  "private": true,
+  "dependencies": {
+    "@loongsuite/dsh-plugin": "0.1.3",
+    "dsh-langfuse-attrs": "file:./langfuse-attrs",
+    "dsh-cw-export": "file:./cw-export"
+  },
+  "pnpm": {
+    "overrides": {
+      "@deepseek-ai/cosmokit": "1.8.2",
+      "@deepseek-ai/schemastery": "3.18.1",
+      "@loongsuite/otel-util-genai": "0.1.1",
+      "@opentelemetry/api": "1.9.1",
+      "@opentelemetry/api-logs": "0.221.0",
+      "@opentelemetry/core": "2.10.0",
+      "@opentelemetry/exporter-metrics-otlp-http": "0.221.0",
+      "@opentelemetry/exporter-metrics-otlp-proto": "0.221.0",
+      "@opentelemetry/exporter-trace-otlp-proto": "0.221.0",
+      "@opentelemetry/otlp-exporter-base": "0.221.0",
+      "@opentelemetry/otlp-transformer": "0.221.0",
+      "@opentelemetry/resources": "2.10.0",
+      "@opentelemetry/sdk-logs": "0.221.0",
+      "@opentelemetry/sdk-metrics": "2.10.0",
+      "@opentelemetry/sdk-trace": "2.10.0",
+      "@opentelemetry/sdk-trace-base": "2.10.0",
+      "@opentelemetry/semantic-conventions": "1.43.0"
+    }
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-sdk-app",
+        "@loongsuite/dsh-plugin",
+        "dsh-langfuse-attrs",
+        "dsh-cw-export"
+      ]
+    }
+  }
+}

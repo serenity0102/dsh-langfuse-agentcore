@@ -1,0 +1,15 @@
+{
+  "name": "dsh-cw-export",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Copies @loongsuite/dsh-plugin spans to a loopback OTLP relay for AgentCore Observability (CloudWatch / X-Ray)",
+  "type": "module",
+  "main": "./index.js",
+  "exports": { ".": "./index.js", "./package.json": "./package.json" },
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@opentelemetry/exporter-trace-otlp-proto": "0.221.0",
+    "@opentelemetry/sdk-trace-base": "2.10.0"
+  },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

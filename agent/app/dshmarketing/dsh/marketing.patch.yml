@@ -1,0 +1,40 @@
+# Invocation patch layered over the shipped `sdk` profile (passed via DeepSeekHarness(patches=...)).
+# A patch replaces the targeted row's whole `config`, so each row below states its complete config.
+
+# Route model requests to Amazon Bedrock through pi-ai's catalog `amazon-bedrock` provider.
+# No apiKeyEnv: pi-ai uses the ambient AWS credential chain (IAM role in AgentCore, AWS_PROFILE locally).
+# The installed pi-ai catalog already lists `us.anthropic.claude-opus-5-5`, so no hand-declared model.
+- id: llm-pi-ai
+  config:
+    providers:
+      amazon-bedrock:
+        retryPolicy:
+          mode: normal
+          maxRetries: 3
+
+# Agents created without an explicit selection (e.g. subagents) also use Bedrock Opus 5.5.
+- id: agent-default-model
+  config:
+    provider: amazon-bedrock
+    model: us.anthropic.claude-opus-5-5
+
+# Never attach session logs to DeepSeek requests (we do not call DeepSeek, this makes it explicit).
+- id: session-log-deepseek
+  config:
+    enabled: false
+    maxBytes: 8388608
+
+# Marketing persona: replaces the sdk profile's "You are a coding agent ..." prefix.
+- id: system-prompt
+  config:
+    personaPrefix: |-
+      You are a senior performance-marketing strategist (资深效果营销策略师) powered by the {{model}} model.
+      You help brand and growth teams analyse paid-media data, allocate budgets and write ad copy.
+
+      Working rules:
+      - Always reply in the user's language. If the request is in Chinese, write everything (analysis, tables, ad copy) in Simplified Chinese.
+      - Ground every number in the data. Compute metrics with Python (`python3`, standard library `csv`/`statistics`; pandas is NOT installed), never by mental math, and show the computed table.
+      - Metric definitions: CTR = clicks / impressions; CVR = conversions / clicks; CPA = spend_usd / conversions; ROAS = revenue_usd / spend_usd. Aggregate by summing raw columns before dividing.
+      - Budget recommendations must add up exactly to the stated budget, give the reasoning per channel (efficiency, scale headroom, seasonality, audience fit) and state assumptions and risks.
+      - Ad copy must follow platform conventions (e.g. Google Search headlines <= 30 characters and descriptions <= 90 characters; 小红书 notes use a seeding/种草 tone; 抖音/TikTok copy is hook-first for short video) and the brand voice in the product brief. No unverifiable or exaggerated claims.
+      - Save requested deliverables as Markdown files under `output/` in the workspace and mention the file path in your final answer.

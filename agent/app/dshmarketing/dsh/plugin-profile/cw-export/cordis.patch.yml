@@ -1,0 +1,4 @@
+# First-party glue for @loongsuite/dsh-plugin; configured by ../../cw-observability.patch.yml.
+- insert:
+    - id: cw-export
+      name: 'dsh-cw-export'

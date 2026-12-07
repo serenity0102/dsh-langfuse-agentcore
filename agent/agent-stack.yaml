@@ -1,0 +1,124 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  DSH marketing agent on Amazon Bedrock AgentCore Runtime: execution role + runtime (step 2 of 01-deploy-agent.sh).
+  The container image is built and pushed to the ECR repository of ecr-stack.yaml in step 1.
+  Telemetry: AgentCore Observability (ADOT + SigV4 relay, CW_OBSERVABILITY) and self-hosted Langfuse (TRACING_MODE).
+
+Parameters:
+  RuntimeName:
+    Type: String
+    Default: dshmarketing
+    AllowedPattern: "^[a-z][a-z0-9_]{0,47}$"
+    Description: AgentCore runtime name (lowercase letters, digits, underscore) = ECR repository name of ecr-stack.yaml.
+  ImageUri:
+    Type: String
+    AllowedPattern: "^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}$"
+    Description: Image pinned by digest, <account>.dkr.ecr.<region>.amazonaws.com/<RuntimeName>@sha256:<digest> (step 1 output).
+  ModelId:
+    Type: String
+    Default: us.anthropic.claude-opus-5-5
+    Description: Bedrock cross-region inference profile used by DSH (the role may invoke only this profile).
+  FoundationModelId:
+    Type: String
+    Default: anthropic.claude-opus-5-5
+    Description: Foundation model behind the inference profile (any region the profile routes to).
+  LangfuseSecretId:
+    Type: String
+    Default: langfuse-demo/api-keys
+    Description: Secrets Manager secret {"host","public_key","secret_key"} created by infra/01-deploy-langfuse.sh.
+  TracingMode:
+    Type: String
+    Default: plugin
+    AllowedValues: [plugin, adapter, "off"]
+    Description: Langfuse tracing (plugin = @loongsuite/dsh-plugin inside DSH; adapter = Python SDK; off).
+  CwObservability:
+    Type: String
+    Default: "on"
+    AllowedValues: ["on", "off"]
+    Description: AgentCore Observability copy of spans + OTLP metrics (off = no ADOT, Langfuse only).
+  CaptureContent:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Send prompts / tool I/O as span content. Demo = true; use false in production.
+
+Resources:
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Execution role of AgentCore runtime ${RuntimeName} (least privilege)"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: bedrock-agentcore.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {"aws:SourceAccount": !Ref AWS::AccountId}
+              ArnLike: {"aws:SourceArn": !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:*"}
+      Policies:
+        - PolicyName: runtime
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: PullOwnImage
+                Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+                Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${RuntimeName}"
+              - Sid: EcrAuthToken   # no resource-level permissions for this action
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Sid: InvokeOnlyTheDemoModel
+                Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream, bedrock:CountTokens]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelId}"
+                  - !Sub "arn:${AWS::Partition}:bedrock:*::foundation-model/${FoundationModelId}"
+              - Sid: ReadLangfuseApiKeys
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${LangfuseSecretId}-??????"
+              # runtime logs, ADOT logs and the "spans" stream. PutResourcePolicy: AgentCore adds a log-group policy
+              # that lets X-Ray deliver spans into this log group; without it spans land in the default aws/spans.
+              - Sid: OwnRuntimeLogGroupOnly
+                Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams,
+                         logs:PutResourcePolicy]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/${RuntimeName}-*"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/${RuntimeName}-*:log-stream:*"
+              - Sid: DescribeLogGroups   # list-type action, no resource-level permissions
+                Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: "*"
+              - Sid: AgentCoreObservabilityTracesAndMetrics   # X-Ray OTLP traces + CloudWatch OTLP metrics (SigV4)
+                Effect: Allow
+                Action: [xray:PutTraceSegments, xray:PutTelemetryRecords, cloudwatch:PutMetricData]
+                Resource: "*"
+
+  Runtime:
+    Type: AWS::BedrockAgentCore::Runtime
+    Properties:
+      AgentRuntimeName: !Ref RuntimeName
+      Description: DSH marketing agent on Bedrock Claude Opus 5.5 -> AgentCore Observability + Langfuse
+      RoleArn: !GetAtt ExecutionRole.Arn
+      AgentRuntimeArtifact:
+        ContainerConfiguration: {ContainerUri: !Ref ImageUri}
+      NetworkConfiguration: {NetworkMode: PUBLIC}   # outbound internet (Bedrock, Langfuse); inbound = SigV4 (IAM) only
+      EnvironmentVariables:
+        DSH_MODEL: !Ref ModelId
+        DSH_BEDROCK_REGION: !Ref AWS::Region
+        LANGFUSE_SECRET_ID: !Ref LangfuseSecretId
+        TRACING_MODE: !Ref TracingMode
+        CW_OBSERVABILITY: !Ref CwObservability
+        DSH_TRACE_CAPTURE_CONTENT: !Ref CaptureContent
+        OTEL_PYTHON_DISABLED_INSTRUMENTATIONS: sqlalchemy,psycopg2,pymysql,sqlite3,aiopg,asyncpg,mysql_connector,system_metrics,google-genai,jinja2
+
+Outputs:
+  RuntimeArn:
+    Value: !GetAtt Runtime.AgentRuntimeArn
+  RuntimeId:
+    Value: !GetAtt Runtime.AgentRuntimeId
+  LogGroup:
+    Value: !Sub "/aws/bedrock-agentcore/runtimes/${Runtime.AgentRuntimeId}-DEFAULT"

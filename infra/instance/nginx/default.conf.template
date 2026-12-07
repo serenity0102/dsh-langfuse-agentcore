@@ -1,0 +1,24 @@
+# Rendered by the nginx image's envsubst entrypoint (only defined env vars such as ${ORIGIN_VERIFY} are substituted).
+# Rejects any request that did not come through our CloudFront distribution
+# (CloudFront adds X-Origin-Verify; value lives in Secrets Manager langfuse-demo/origin-verify).
+# Plain string comparison (not a `map`): a 64-char map key overflows nginx's default
+# map_hash_bucket_size and makes nginx refuse to start.
+server {
+    listen 3000;
+    server_tokens off;
+    client_max_body_size 50m;
+
+    location / {
+        if ($http_x_origin_verify != "${ORIGIN_VERIFY}") {
+            return 403;
+        }
+        proxy_pass http://langfuse-web:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Origin-Verify "";
+        proxy_read_timeout 120s;
+        proxy_buffering off;
+    }
+}

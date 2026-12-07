@@ -1,0 +1,340 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Self-hosted Langfuse v3 demo (dsh-langfuse-demo). Dedicated VPC, single EC2 in a
+  private subnet running the Langfuse docker compose stack, exposed only through a
+  CloudFront distribution with a VPC Origin. No public IP, no SSH, IMDSv2 only.
+
+Parameters:
+  AvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: AZ for both subnets. Must not be use1-az3 (VPC origins unsupported there).
+  CloudFrontPrefixListId:
+    Type: String
+    Description: ID of the com.amazonaws.global.cloudfront.origin-facing managed prefix list.
+    AllowedPattern: '^pl-[0-9a-f]+$'
+  InstanceType:
+    Type: String
+    Default: t3.xlarge
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  SecretPrefix:
+    Type: String
+    Default: langfuse-demo
+    Description: Secrets Manager name prefix the instance role may read (secrets are created by 01-deploy-langfuse.sh).
+  VpcCidr:
+    Type: String
+    Default: 10.60.0.0/16
+  PublicSubnetCidr:
+    Type: String
+    Default: 10.60.0.0/24
+  PrivateSubnetCidr:
+    Type: String
+    Default: 10.60.10.0/24
+
+Resources:
+  # ---------------------------------------------------------------- Network
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - { Key: Name, Value: dsh-langfuse-vpc }
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  # Account-level VPC BPA is block-ingress. Exclude this VPC for egress only:
+  # the instance needs outbound (via NAT) to pull images; inbound arrives through
+  # the CloudFront VPC origin ENI, not the internet gateway.
+  BpaExclusion:
+    Type: AWS::EC2::VPCBlockPublicAccessExclusion
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayExclusionMode: allow-egress
+      Tags:
+        - { Key: Name, Value: dsh-langfuse-bpa-exclusion }
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  # CloudFront VPC origins refuse to place their service ENI in a subnet where BPA
+  # still applies ("can't update an endpoint group that has endpoints in a subnet with
+  # Block Public Access enabled"), and allow-egress is not sufficient (verified on first
+  # deploy). So the PRIVATE subnet only gets allow-bidirectional. It has no IGW route and
+  # no public IPs, so this opens no internet ingress path; the public subnet stays egress-only.
+  PrivateSubnetBpaExclusion:
+    Type: AWS::EC2::VPCBlockPublicAccessExclusion
+    Properties:
+      SubnetId: !Ref PrivateSubnet
+      InternetGatewayExclusionMode: allow-bidirectional
+      Tags:
+        - { Key: Name, Value: dsh-langfuse-private-subnet-bpa-exclusion }
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - { Key: Name, Value: dsh-langfuse-igw }
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  IgwAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PublicSubnetCidr
+      AvailabilityZone: !Ref AvailabilityZone
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: dsh-langfuse-public }
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  PrivateSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnetCidr
+      AvailabilityZone: !Ref AvailabilityZone
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: dsh-langfuse-private }
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - { Key: Name, Value: dsh-langfuse-public-rt }
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: [IgwAttachment, BpaExclusion]
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetRta:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  NatEip:
+    Type: AWS::EC2::EIP
+    DependsOn: IgwAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - { Key: Name, Value: dsh-langfuse-nat-eip }
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    DependsOn: [PublicDefaultRoute, BpaExclusion]
+    Properties:
+      AllocationId: !GetAtt NatEip.AllocationId
+      SubnetId: !Ref PublicSubnet
+      Tags:
+        - { Key: Name, Value: dsh-langfuse-nat }
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - { Key: Name, Value: dsh-langfuse-private-rt }
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  PrivateDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: BpaExclusion
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+
+  PrivateSubnetRta:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet
+      RouteTableId: !Ref PrivateRouteTable
+
+  # ---------------------------------------------------------------- Security
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Langfuse EC2 - port 3000 from CloudFront origin-facing prefix list only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3000
+          ToPort: 3000
+          SourcePrefixListId: !Ref CloudFrontPrefixListId
+          Description: CloudFront origin-facing (VPC origin) only
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS egress via NAT (image pulls, SSM, Secrets Manager)
+      Tags:
+        - { Key: Name, Value: dsh-langfuse-ec2-sg }
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: read-langfuse-secrets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SecretPrefix}/*
+      Tags:
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  # ---------------------------------------------------------------- Compute
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpTokens: required
+          HttpEndpoint: enabled
+          HttpPutResponseHopLimit: 1   # containers cannot reach IMDS / instance creds
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 50
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+        TagSpecifications:
+          - ResourceType: volume
+            Tags:
+              - { Key: Name, Value: dsh-langfuse-root }
+              - { Key: Project, Value: dsh-langfuse-demo }
+
+  Instance:
+    Type: AWS::EC2::Instance
+    DependsOn: [PrivateDefaultRoute, PrivateSubnetRta, BpaExclusion]
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          SubnetId: !Ref PrivateSubnet
+          AssociatePublicIpAddress: false
+          GroupSet: [!Ref InstanceSecurityGroup]
+      # UserData only prepares the host (docker + compose plugin). The Langfuse
+      # compose stack is pushed and (re)started by 01-deploy-langfuse.sh via SSM,
+      # because NEXTAUTH_URL is only known after the CloudFront distribution exists.
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -euo pipefail
+          dnf install -y docker
+          systemctl enable --now docker
+          ARCH=$(uname -m)
+          mkdir -p /usr/libexec/docker/cli-plugins
+          curl -fsSL -o /usr/libexec/docker/cli-plugins/docker-compose \
+            "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-${ARCH}"
+          chmod 0755 /usr/libexec/docker/cli-plugins/docker-compose
+          docker compose version
+          install -d -m 0700 /opt/langfuse
+          touch /opt/langfuse/.host-ready
+      Tags:
+        - { Key: Name, Value: dsh-langfuse-ec2 }
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  # ---------------------------------------------------------------- Edge
+  VpcOrigin:
+    Type: AWS::CloudFront::VpcOrigin
+    DependsOn: PrivateSubnetBpaExclusion
+    Properties:
+      VpcOriginEndpointConfig:
+        Name: dsh-langfuse-vpc-origin
+        Arn: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}
+        HTTPPort: 3000
+        HTTPSPort: 443
+        OriginProtocolPolicy: http-only
+      Tags:
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: dsh-langfuse-demo Langfuse v3 (VPC origin)
+        HttpVersion: http2and3
+        IPV6Enabled: false
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: langfuse-ec2
+            DomainName: !GetAtt Instance.PrivateDnsName
+            VpcOriginConfig:
+              VpcOriginId: !GetAtt VpcOrigin.Id
+              OriginReadTimeout: 60
+              OriginKeepaliveTimeout: 5
+            OriginCustomHeaders:
+              - HeaderName: X-Origin-Verify
+                HeaderValue: !Sub '{{resolve:secretsmanager:${SecretPrefix}/origin-verify:SecretString:value}}'
+        DefaultCacheBehavior:
+          TargetOriginId: langfuse-ec2
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad          # Managed-CachingDisabled
+          OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac  # Managed-AllViewerExceptHostHeader
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+      Tags:
+        - { Key: Project, Value: dsh-langfuse-demo }
+
+Outputs:
+  CloudFrontDomain:
+    Value: !GetAtt Distribution.DomainName
+  CloudFrontUrl:
+    Value: !Sub https://${Distribution.DomainName}
+  DistributionId:
+    Value: !Ref Distribution
+  InstanceId:
+    Value: !Ref Instance
+  VpcId:
+    Value: !Ref Vpc
+  SecurityGroupId:
+    Value: !Ref InstanceSecurityGroup
+  BpaExclusionId:
+    Value: !Ref BpaExclusion
+  PrivateSubnetBpaExclusionId:
+    Value: !Ref PrivateSubnetBpaExclusion
